@@ -554,8 +554,13 @@ fn translate_leaf_condition_expr(
     resolver: &Resolver,
 ) -> Result<()> {
     match expr {
-        ast::Expr::SubqueryResult { query_type, .. } => match query_type {
+        ast::Expr::SubqueryResult {
+            subquery_id,
+            query_type,
+            ..
+        } => match query_type {
             SubqueryType::Exists { result_reg } => {
+                program.emit_lazy_subquery_call(*subquery_id);
                 emit_cond_jump(program, condition_metadata, *result_reg);
             }
             SubqueryType::In { .. } => {

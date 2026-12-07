@@ -426,6 +426,10 @@ pub struct ProgramBuilder {
     /// more than the level of the parent program for a trigger or foreign key
     /// action program.
     subprogram_depth: usize,
+    /// Correlated subqueries emitted out of line, run by a `Gosub` where their
+    /// result is read rather than at the top of every row. See
+    /// [Self::emit_lazy_subquery_call].
+    lazy_subqueries: Vec<(TableInternalId, Subroutine)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -954,6 +958,7 @@ impl ProgramBuilder {
             target_union_type: None,
             has_materialized_views: false,
             subprogram_depth,
+            lazy_subqueries: Vec::new(),
         }
     }
 
@@ -2391,6 +2396,27 @@ impl ProgramBuilder {
     }
 
     #[inline]
+    /// Record that the subquery `id` was emitted out of line as `subroutine`,
+    /// so each read of its result runs it first.
+    pub fn register_lazy_subquery(&mut self, id: TableInternalId, subroutine: Subroutine) {
+        self.lazy_subqueries.push((id, subroutine));
+    }
+
+    /// Run the subquery `id` if it was emitted out of line, so that the
+    /// registers holding its result are current for the row being read. A
+    /// subquery evaluated in place needs nothing here.
+    pub fn emit_lazy_subquery_call(&mut self, id: TableInternalId) {
+        let Some((_, subroutine)) = self.lazy_subqueries.iter().find(|(lazy, _)| *lazy == id)
+        else {
+            return;
+        };
+        let subroutine = *subroutine;
+        self.emit_insn(Insn::Gosub {
+            target_pc: subroutine.label,
+            return_reg: subroutine.return_reg,
+        });
+    }
+
     pub fn nested<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
         self.incr_nesting();
         let res = body(self);
