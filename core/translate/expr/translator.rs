@@ -390,6 +390,7 @@ fn translate_subquery_result_expr(
     };
     match query_type {
         SubqueryType::Exists { result_reg } => {
+            program.emit_lazy_subquery_call(*subquery_id);
             program.emit_insn(Insn::Copy {
                 src_reg: *result_reg,
                 dst_reg: target_register,
