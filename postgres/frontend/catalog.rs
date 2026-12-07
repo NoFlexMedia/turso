@@ -609,6 +609,10 @@ impl Dialect for PostgresDialect {
         false
     }
 
+    fn folds_decisive_boolean_operands(&self) -> bool {
+        false
+    }
+
     fn write_array_blob_element(&self, out: &mut String, blob: &[u8]) {
         out.push_str(&crate::text::encode_bytea(blob, true));
     }

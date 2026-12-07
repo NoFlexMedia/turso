@@ -1,0 +1,81 @@
+@database :memory:
+
+@skip-if sqlite "CI SQLite 3.50.4 still evaluates both value operands here; verified on 3.53.3 and 3.54.0"
+test boolean-deciding-literals-skip-failing-functions {
+    SELECT 1 OR json_extract('bare', '$.a');
+    SELECT 0 AND json_extract('bare', '$.a');
+    SELECT json_extract('bare', '$.a') OR (2), json_extract('bare', '$.a') AND FALSE;
+}
+expect {
+    1
+    0
+    1|0
+}
+
+test boolean-deciding-literal-skips-scalar-subquery-in-case {
+    SELECT CASE WHEN (SELECT abs(-9223372036854775807 - 1)) AND 0 THEN 'y' ELSE 'n' END;
+}
+expect {
+    n
+}
+
+@skip-if sqlite "CI SQLite 3.50.4 still runs the subquery here; verified on 3.53.3 and 3.54.0"
+test boolean-deciding-literal-does-not-skip-a-live-copy-of-a-subquery {
+    SELECT (SELECT 7) OR 1, (SELECT 7), (SELECT abs(-9223372036854775807 - 1)) OR 1;
+}
+expect {
+    1|7|1
+}
+
+test boolean-deciding-literal-keeps-function-validation {
+    SELECT 1 OR missing_boolean_operand_function();
+}
+expect error {
+    no such function: missing_boolean_operand_function
+}
+
+test boolean-deciding-literal-keeps-function-arity-validation {
+    SELECT 0 AND abs();
+}
+expect error {
+    wrong number of arguments to function abs
+}
+
+test boolean-deciding-literal-keeps-subquery-name-validation {
+    SELECT 1 OR (SELECT missing_boolean_operand_column);
+}
+expect error {
+    no such column: missing_boolean_operand_column
+}
+
+test boolean-deciding-literal-keeps-subquery-function-validation {
+    SELECT 1 OR (SELECT missing_boolean_operand_function());
+}
+expect error {
+    no such function: missing_boolean_operand_function
+}
+
+test boolean-deciding-literal-keeps-three-valued-logic {
+    SELECT NULL AND 0, NULL OR 1, (NULL AND 1) IS NULL, (NULL OR 0) IS NULL;
+    SELECT CASE WHEN NULL OR 0 THEN 'y' ELSE 'n' END;
+}
+expect {
+    0|1|1|1
+    n
+}
+
+test boolean-nonliteral-value-operands-are-still-eager {
+    CREATE TABLE eager_operand(n, j);
+    INSERT INTO eager_operand VALUES (0, 'bare');
+    SELECT n AND json_extract(j, '$.a') FROM eager_operand;
+}
+expect error {
+    malformed JSON
+}
+
+test boolean-real-zero-does-not-decide-a-value-expression {
+    SELECT 0.0 AND json_extract('bare', '$.a');
+}
+expect error {
+    malformed JSON
+}

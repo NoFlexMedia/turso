@@ -752,6 +752,11 @@ pub trait Dialect: Send + Sync + 'static {
         true
     }
 
+    /// Whether integer and boolean literals can decide AND or OR without evaluating the other operand.
+    fn folds_decisive_boolean_operands(&self) -> bool {
+        true
+    }
+
     /// FIXME(pg-catalog): This hand-codes prorettype of the pg_proc entries mod(smallint, smallint), mod(integer, integer) and mod(bigint, bigint), which return their argument type. A lookup in a pg_proc table replaces this.
     /// Whether `mod` of two integers returns an integer.
     ///

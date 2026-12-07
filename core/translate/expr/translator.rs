@@ -661,7 +661,22 @@ fn translate_binary_expr(
         return Ok(target_register);
     }
 
-    binary_expr_shared(
+    let folded = if matches!(op, ast::Operator::And | ast::Operator::Or)
+        && resolver.catalog.dialect.folds_decisive_boolean_operands()
+    {
+        super::rewrite::sqlite_boolean_constant(expr)
+    } else {
+        None
+    };
+    let skip = folded.map(|value| {
+        let done = program.allocate_label();
+        // Keep the skipped code for prepare-time checks, including checks that
+        // currently only run when emitting a function call.
+        let span = program.constants_in_place_start();
+        program.emit_insn(Insn::Goto { target_pc: done });
+        (done, span, value)
+    });
+    let result = binary_expr_shared(
         program,
         referenced_tables,
         e1,
@@ -670,7 +685,16 @@ fn translate_binary_expr(
         target_register,
         resolver,
         BinaryEmitMode::Value,
-    )?;
+    );
+    if let Some((done, span, value)) = skip {
+        program.constant_spans_invalidate_after(span);
+        program.preassign_label_to_next_insn(done);
+        program.emit_insn(Insn::Integer {
+            value: i64::from(value),
+            dest: target_register,
+        });
+    }
+    result?;
     Ok(target_register)
 }
 

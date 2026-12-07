@@ -2101,6 +2101,7 @@ fn bind_subquery(
         eval_phase: scope.clause.phase_floor(),
         reads_aggregate: reads.into_inner().aggregate_owner,
         preferred_eval_after_table: None,
+        validation_only: false,
     });
     Ok(())
 }

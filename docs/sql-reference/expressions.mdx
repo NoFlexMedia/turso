@@ -106,6 +106,8 @@ Comparison operators, `IN` and `BETWEEN` also accept row values, which compare e
 | `OR` | Logical OR | `x = 1 OR x = 2` |
 | `NOT` | Logical NOT | `NOT x = 5` |
 
+In a SQLite value expression, `0 AND x` returns `0` and `1 OR x` returns `1` without evaluating `x`. This applies to plain nonnegative integer literals up to `2147483647`, and to `TRUE` and `FALSE`, but not to real literals, strings, or computed numbers. Both operands are still checked when the statement is prepared. Without a deciding literal, `AND` and `OR` in value expressions still evaluate both operands. A simple, uncorrelated scalar subquery with no `FROM` can also be skipped in a `SELECT` result expression; other subqueries may be evaluated separately.
+
 ### Bitwise Operators
 
 | Operator | Description | Example | Result |
