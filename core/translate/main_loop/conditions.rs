@@ -39,7 +39,7 @@ fn emit_correlated_subqueries(
     subqueries: &mut [NonFromClauseSubquery],
     from_outer_join: bool,
 ) -> Result<()> {
-    // (index, whether to emit it out of line and run it where it's read)
+    // (index, result register if emitted out of line)
     let mut subqueries_to_emit = Vec::new();
     for (subquery_index, subquery) in subqueries.iter().enumerate() {
         if subquery.has_been_evaluated()
@@ -67,7 +67,20 @@ fn emit_correlated_subqueries(
                     resolver,
                 )
             }) {
-                subqueries_to_emit.push((subquery_index, can_run_where_read(subquery, subqueries)));
+                // Only scalar/row-value subqueries share results via same_query.
+                // This correlated EXISTS can run where its WHERE term reads it.
+                let deferred_result = match subquery.query_type {
+                    SubqueryType::Exists { result_reg }
+                        if matches!(
+                            subquery.origin,
+                            SubqueryOrigin::SelectWhere | SubqueryOrigin::DmlWhere
+                        ) =>
+                    {
+                        Some(result_reg)
+                    }
+                    _ => None,
+                };
+                subqueries_to_emit.push((subquery_index, deferred_result));
             }
             continue;
         }
@@ -77,20 +90,20 @@ fn emit_correlated_subqueries(
         if !from_outer_join
             && subquery.get_eval_at(join_order, Some(table_references))? == EvalAt::Loop(join_index)
         {
-            subqueries_to_emit.push((subquery_index, false));
+            subqueries_to_emit.push((subquery_index, None));
         }
     }
 
-    for (subquery_index, lazy) in subqueries_to_emit {
+    for (subquery_index, deferred_result) in subqueries_to_emit {
         let subquery = &mut subqueries[subquery_index];
         let subquery_plan = subquery.consume_plan(EvalAt::Loop(join_index));
         // Out of line, the subroutine is jumped over here and run by a `Gosub`
         // where a condition reads its result, so an OR, AND or CASE that
         // decides the row first skips it, as in SQLite.
-        let skip = lazy.then(|| {
+        let deferred = deferred_result.map(|result_reg| {
             let skip = program.allocate_label();
             program.emit_insn(Insn::Goto { target_pc: skip });
-            skip
+            (result_reg, skip)
         });
         let subroutine = emit_non_from_clause_subquery(
             program,
@@ -99,33 +112,14 @@ fn emit_correlated_subqueries(
             &subquery.query_type,
             true,
         )?;
-        if let Some(skip) = skip {
+        if let Some((result_reg, skip)) = deferred {
             program.preassign_label_to_next_insn(skip);
             let subroutine = subroutine.expect("a correlated subquery is emitted as a subroutine");
-            program.register_lazy_subquery(subquery.internal_id, subroutine);
+            program.register_lazy_subquery(subquery.internal_id, result_reg, subroutine);
         }
         subquery.set_subroutine(subroutine);
     }
     Ok(())
-}
-
-/// Whether `subquery` can run only where a WHERE condition reads it: a
-/// correlated EXISTS that is read only by WHERE terms, through the readers
-/// that run it first, and whose result no other subquery shares.
-fn can_run_where_read(
-    subquery: &NonFromClauseSubquery,
-    subqueries: &[NonFromClauseSubquery],
-) -> bool {
-    subquery.correlated
-        && matches!(subquery.query_type, SubqueryType::Exists { .. })
-        && matches!(
-            subquery.origin,
-            SubqueryOrigin::SelectWhere | SubqueryOrigin::DmlWhere
-        )
-        && subquery.same_query.is_none()
-        && !subqueries
-            .iter()
-            .any(|other| other.same_query == Some(subquery.internal_id))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
