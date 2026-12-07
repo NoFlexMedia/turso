@@ -562,8 +562,8 @@ pub(super) fn emit_unmatched_row_conditions_and_loop<'a>(
         .iter()
         .position(|member| member.original_idx == probe_table_idx)
         .expect("probe table must be in join order");
-    // A correlated subquery that runs in the probe loop last ran for a matched
-    // row. Run it again so that it reads this unmatched row.
+    // Refresh eager probe-loop subqueries for this unmatched row. Deferred
+    // EXISTS subqueries run only if emit_where_term reaches their result.
     for subquery in plan.non_from_clause_subqueries.iter() {
         if let SubqueryState::Evaluated {
             evaluated_at: EvalAt::Loop(loop_index),
@@ -572,6 +572,14 @@ pub(super) fn emit_unmatched_row_conditions_and_loop<'a>(
         } = &subquery.state
         {
             if *loop_index == probe_join_index {
+                if let SubqueryType::Exists { result_reg } = subquery.query_type {
+                    if program
+                        .lazy_subquery(subquery.internal_id, result_reg)
+                        .is_some()
+                    {
+                        continue;
+                    }
+                }
                 program.emit_insn(Insn::Gosub {
                     target_pc: subroutine.label,
                     return_reg: subroutine.return_reg,

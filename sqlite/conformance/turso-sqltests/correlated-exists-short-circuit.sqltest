@@ -1,0 +1,67 @@
+@database :memory:
+
+setup unmatched-right-row {
+    CREATE TABLE l(x INTEGER);
+    CREATE TABLE r(x INTEGER);
+    INSERT INTO r VALUES (1);
+    CREATE SEQUENCE s;
+}
+
+@setup unmatched-right-row
+test right-join-unmatched-row-uses-own-exists-result {
+    SELECT r.x FROM l RIGHT JOIN r ON l.x = r.x
+    WHERE EXISTS (SELECT 1 WHERE coalesce(l.x, 0) + nextval('s') <= 2);
+    SELECT nextval('s');
+}
+expect {
+    1
+    3
+}
+
+@setup unmatched-right-row
+test full-join-unmatched-row-uses-own-exists-result {
+    SELECT r.x FROM l FULL JOIN r ON l.x = r.x
+    WHERE EXISTS (SELECT 1 WHERE coalesce(l.x, 0) + nextval('s') <= 2);
+    SELECT nextval('s');
+}
+expect {
+    1
+    3
+}
+
+setup left-hash-join {
+    CREATE TABLE c(v);
+    CREATE TABLE a(k);
+    CREATE TABLE b(k);
+    INSERT INTO c VALUES (100);
+    INSERT INTO a VALUES (1), (2), (3);
+    INSERT INTO b VALUES (2);
+    CREATE SEQUENCE s;
+    ANALYZE;
+}
+
+@setup left-hash-join
+test left-hash-join-correlated-exists-plan {
+    EXPLAIN QUERY PLAN
+    SELECT a.k, b.k FROM c CROSS JOIN a LEFT JOIN b ON a.k = b.k
+    WHERE b.k IS NOT NULL OR EXISTS (SELECT 1 WHERE c.v > 0 AND nextval('s') > 0)
+    ORDER BY a.k;
+}
+expect pattern {
+    (?s)HASH JOIN b
+}
+
+# The matched row skips EXISTS. Each of the two unmatched rows runs it once.
+@setup left-hash-join
+test left-hash-join-unmatched-rows-run-exists-once {
+    SELECT a.k, b.k FROM c CROSS JOIN a LEFT JOIN b ON a.k = b.k
+    WHERE b.k IS NOT NULL OR EXISTS (SELECT 1 WHERE c.v > 0 AND nextval('s') > 0)
+    ORDER BY a.k;
+    SELECT nextval('s');
+}
+expect {
+    1|
+    2|2
+    3|
+    3
+}

@@ -429,7 +429,7 @@ pub struct ProgramBuilder {
     /// Correlated subqueries emitted out of line, run by a `Gosub` where their
     /// result is read rather than at the top of every row. See
     /// [Self::emit_lazy_subquery_call].
-    lazy_subqueries: Vec<(TableInternalId, Subroutine)>,
+    lazy_subqueries: HashMap<(TableInternalId, usize), Subroutine>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -958,7 +958,7 @@ impl ProgramBuilder {
             target_union_type: None,
             has_materialized_views: false,
             subprogram_depth,
-            lazy_subqueries: Vec::new(),
+            lazy_subqueries: HashMap::default(),
         }
     }
 
@@ -2395,28 +2395,44 @@ impl ProgramBuilder {
             .map(|(_, cursor_type)| cursor_type)
     }
 
+    /// Isolate registrations for each emitted SELECT: a materialized hash build
+    /// input can reuse the same subquery ID and result register as its parent.
+    pub fn with_lazy_subquery_scope<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> crate::Result<T>,
+    ) -> crate::Result<T> {
+        let saved = std::mem::take(&mut self.lazy_subqueries);
+        let result = f(self);
+        self.lazy_subqueries = saved;
+        result
+    }
+
+    /// Record that this result is computed out of line. A RIGHT or FULL JOIN
+    /// can copy a subquery with the same ID but a different result register.
+    pub fn register_lazy_subquery(
+        &mut self,
+        id: TableInternalId,
+        result_reg: usize,
+        subroutine: Subroutine,
+    ) {
+        self.lazy_subqueries.insert((id, result_reg), subroutine);
+    }
+
+    pub fn lazy_subquery(&self, id: TableInternalId, result_reg: usize) -> Option<Subroutine> {
+        self.lazy_subqueries.get(&(id, result_reg)).copied()
+    }
+
+    /// Run a deferred subquery so its result is current for the row being read.
+    pub fn emit_lazy_subquery_call(&mut self, id: TableInternalId, result_reg: usize) {
+        if let Some(subroutine) = self.lazy_subquery(id, result_reg) {
+            self.emit_insn(Insn::Gosub {
+                target_pc: subroutine.label,
+                return_reg: subroutine.return_reg,
+            });
+        }
+    }
+
     #[inline]
-    /// Record that the subquery `id` was emitted out of line as `subroutine`,
-    /// so each read of its result runs it first.
-    pub fn register_lazy_subquery(&mut self, id: TableInternalId, subroutine: Subroutine) {
-        self.lazy_subqueries.push((id, subroutine));
-    }
-
-    /// Run the subquery `id` if it was emitted out of line, so that the
-    /// registers holding its result are current for the row being read. A
-    /// subquery evaluated in place needs nothing here.
-    pub fn emit_lazy_subquery_call(&mut self, id: TableInternalId) {
-        let Some((_, subroutine)) = self.lazy_subqueries.iter().find(|(lazy, _)| *lazy == id)
-        else {
-            return;
-        };
-        let subroutine = *subroutine;
-        self.emit_insn(Insn::Gosub {
-            target_pc: subroutine.label,
-            return_reg: subroutine.return_reg,
-        });
-    }
-
     pub fn nested<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
         self.incr_nesting();
         let res = body(self);

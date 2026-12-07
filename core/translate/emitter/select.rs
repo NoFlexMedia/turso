@@ -95,20 +95,22 @@ pub fn emit_query<'a>(
     if let Some(error) = plan.codegen_error.take() {
         return Err(error);
     }
-    let after_main_loop_label = program.allocate_label();
-    t_ctx.label_main_loop_end = Some(after_main_loop_label);
+    program.with_lazy_subquery_scope(|program| {
+        let after_main_loop_label = program.allocate_label();
+        t_ctx.label_main_loop_end = Some(after_main_loop_label);
 
-    emit_before_loop_subqueries(program, plan, t_ctx)?;
+        emit_before_loop_subqueries(program, plan, t_ctx)?;
 
-    // Handle VALUES clause - emit values after subqueries are prepared
-    if !plan.values.is_empty() {
-        return emit_values_query(program, plan, t_ctx, after_main_loop_label);
-    }
+        // Handle VALUES clause - emit values after subqueries are prepared
+        if !plan.values.is_empty() {
+            return emit_values_query(program, plan, t_ctx, after_main_loop_label);
+        }
 
-    // Emit FROM clause subqueries first so the results can be read in the main query loop.
-    emit_from_clause_subqueries(program, t_ctx, &mut plan.table_references, &plan.join_order)?;
+        // Emit FROM clause subqueries first so the results can be read in the main query loop.
+        emit_from_clause_subqueries(program, t_ctx, &mut plan.table_references, &plan.join_order)?;
 
-    emit_query_loops(program, plan, t_ctx, after_main_loop_label)
+        emit_query_loops(program, plan, t_ctx, after_main_loop_label)
+    })
 }
 
 /// Emits the subqueries that are evaluated before the loops of a query. This

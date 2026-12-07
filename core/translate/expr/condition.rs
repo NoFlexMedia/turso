@@ -560,7 +560,7 @@ fn translate_leaf_condition_expr(
             ..
         } => match query_type {
             SubqueryType::Exists { result_reg } => {
-                program.emit_lazy_subquery_call(*subquery_id);
+                program.emit_lazy_subquery_call(*subquery_id, *result_reg);
                 emit_cond_jump(program, condition_metadata, *result_reg);
             }
             SubqueryType::In { .. } => {
