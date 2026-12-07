@@ -4826,6 +4826,8 @@ pub struct NonFromClauseSubquery {
     /// Run after this table, either because a later loop needs fewer calls or
     /// because this table's hash join loads columns the subquery reads.
     pub preferred_eval_after_table: Option<TableInternalId>,
+    /// Compile this subquery for validation, but do not execute it.
+    pub validation_only: bool,
 }
 
 impl NonFromClauseSubquery {

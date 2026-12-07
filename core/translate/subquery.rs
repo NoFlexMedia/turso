@@ -401,6 +401,9 @@ pub fn plan_subqueries_from_select_plan(
     }
 
     assign_select_subquery_eval_phases(plan, resolver)?;
+    if resolver.catalog.dialect.folds_decisive_boolean_operands() {
+        mark_decided_scalar_subqueries(plan)?;
+    }
     mark_shared_cte_materialization_requirements(
         &mut plan.table_references,
         &mut plan.non_from_clause_subqueries,
@@ -964,6 +967,7 @@ fn get_subquery_parser<'a>(
                     origin,
                     eval_phase: origin.phase_floor(),
                     preferred_eval_after_table: None,
+                    validation_only: false,
                 });
                 Ok(WalkControl::Continue)
             }
@@ -1161,6 +1165,7 @@ fn get_subquery_parser<'a>(
                     origin: effective_origin,
                     eval_phase: effective_origin.phase_floor(),
                     preferred_eval_after_table: None,
+                    validation_only: false,
                 });
                 if let Some(key) = cse_key {
                     cse_map.push((key, expr.clone()));
@@ -1335,6 +1340,7 @@ fn get_subquery_parser<'a>(
                     origin,
                     eval_phase: origin.phase_floor(),
                     preferred_eval_after_table: None,
+                    validation_only: false,
                 });
                 Ok(WalkControl::Continue)
             }
@@ -1358,6 +1364,54 @@ fn optimize_subquery_plan(plan: &mut Plan, resolver: &Resolver) -> Result<()> {
         }
         _ => unreachable!("prepare_select_plan cannot return Delete/Update"),
     }
+}
+
+fn mark_decided_scalar_subqueries(plan: &mut SelectPlan) -> Result<()> {
+    // The value emitter skips a decided expression, including in CASE WHEN.
+    // GROUP BY can share its subquery, and aggregates and windows can read
+    // arguments before the result expression is evaluated.
+    if plan.non_from_clause_subqueries.is_empty()
+        || plan.group_by.is_some()
+        || !plan.aggregates.is_empty()
+        || plan.window.is_some()
+    {
+        return Ok(());
+    }
+    for column in &plan.result_columns {
+        walk_expr(&column.expr, &mut |expr| {
+            let ast::Expr::Binary(lhs, ast::Operator::And | ast::Operator::Or, rhs) = expr else {
+                return Ok(WalkControl::Continue);
+            };
+            if super::expr::rewrite::sqlite_boolean_constant(expr).is_none() {
+                return Ok(WalkControl::Continue);
+            }
+            for operand in [lhs, rhs] {
+                let ast::Expr::SubqueryResult {
+                    subquery_id,
+                    query_type: SubqueryType::RowValue { num_regs: 1, .. },
+                    ..
+                } = unwrap_parens(operand)?
+                else {
+                    continue;
+                };
+                if let Some(subquery) = plan.non_from_clause_subqueries.iter_mut().find(|s| {
+                    s.internal_id == *subquery_id
+                        && s.origin == SubqueryOrigin::SelectList
+                        && !s.correlated
+                        && matches!(&s.state, SubqueryState::Unevaluated { plan: Some(inner) }
+                            if matches!(inner.as_ref(), Plan::Select(inner)
+                                if inner.table_references.joined_tables().is_empty()
+                                    && inner.non_from_clause_subqueries.is_empty()
+                                    && inner.window.is_none()))
+                }) {
+                    // No shared input can be materialized by the skipped code.
+                    subquery.validation_only = true;
+                }
+            }
+            Ok(WalkControl::Continue)
+        })?;
+    }
+    Ok(())
 }
 
 /// Recollect all aggregates after subquery planning.
@@ -2818,14 +2872,27 @@ pub fn emit_non_from_clause_subqueries_for_phase(
         };
 
         let subquery_plan = subquery.consume_plan(evaluated_at);
+        let skip = subquery.validation_only.then(|| {
+            let done = program.allocate_label();
+            let span = program.constants_in_place_start();
+            program.emit_insn(Insn::Goto { target_pc: done });
+            (done, span)
+        });
         let subroutine = emit_non_from_clause_subquery(
             program,
             resolver,
             *subquery_plan,
             &subquery.query_type,
             subquery.correlated,
-        )?;
-        subquery.set_subroutine(subroutine);
+        );
+        if let Some((done, span)) = skip {
+            program.constant_spans_invalidate_after(span);
+            program.preassign_label_to_next_insn(done);
+        }
+        let subroutine = subroutine?;
+        if !subquery.validation_only {
+            subquery.set_subroutine(subroutine);
+        }
     }
 
     Ok(())
