@@ -1,0 +1,113 @@
+@database :memory:
+
+# An AND or OR used as a value, such as in a CASE, does not run an operand
+# that reads a subquery when the other operand decides the result. The
+# subqueries here fail with "integer overflow" when they run, so a test passes
+# only if the subquery is skipped.
+
+setup schema {
+    CREATE TABLE t (x INTEGER);
+    INSERT INTO t VALUES (1), (2);
+    CREATE TABLE u (y INTEGER, big INTEGER);
+    INSERT INTO u VALUES (1, -9223372036854775807 - 1), (2, -9223372036854775807 - 1);
+    CREATE TABLE v (x INTEGER);
+    INSERT INTO v VALUES (1), (3), (-1), (0), (NULL);
+}
+
+@setup schema
+test and-or-value-or-in-case-arm-skips-exists {
+    SELECT x FROM t
+    WHERE CASE WHEN x IS NULL THEN 0
+          ELSE x > 0 OR EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0) END
+    ORDER BY x;
+}
+expect {
+    1
+    2
+}
+
+@setup schema
+test and-or-value-and-in-case-arm-skips-exists {
+    SELECT count(*) FROM t
+    WHERE CASE WHEN x IS NULL THEN 1
+          ELSE x < 0 AND EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0) END;
+}
+expect {
+    0
+}
+
+@setup schema
+test and-or-value-or-in-case-when-skips-exists {
+    SELECT x FROM t
+    WHERE CASE WHEN x > 0 OR EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0)
+          THEN 1 ELSE 0 END
+    ORDER BY x;
+}
+expect {
+    1
+    2
+}
+
+# Like SQLite, the operand without a subquery runs first, so a subquery on the
+# left is skipped too.
+@setup schema
+test and-or-value-skips-exists-on-the-left {
+    SELECT x FROM t
+    WHERE CASE WHEN x IS NULL THEN 0
+          ELSE EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0) OR x > 0 END
+    ORDER BY x;
+}
+expect {
+    1
+    2
+}
+
+@setup schema
+test and-or-value-runs-exists-when-undecided {
+    SELECT x FROM t
+    WHERE CASE WHEN x IS NULL THEN 0
+          ELSE x > 1 OR EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0) END;
+}
+expect error {
+    integer overflow
+}
+
+# NULL decides neither AND nor OR, so the subquery runs and the result keeps
+# three-valued logic.
+@setup schema
+test and-or-value-keeps-three-valued-logic {
+    SELECT x,
+           x > 0 OR EXISTS (SELECT 1 FROM t WHERE t.x = v.x),
+           x > 0 AND EXISTS (SELECT 1 FROM t WHERE t.x = v.x),
+           EXISTS (SELECT 1 FROM t WHERE t.x = v.x) OR x > 0,
+           EXISTS (SELECT 1 FROM t WHERE t.x = v.x) AND x > 0
+    FROM v;
+}
+expect {
+    1|1|1|1|1
+    3|1|0|1|0
+    -1|0|0|0|0
+    0|0|0|0|0
+    ||0||0
+}
+
+@setup schema
+test and-or-value-keeps-three-valued-logic-in-where {
+    SELECT coalesce(x, 'null') FROM v
+    WHERE CASE WHEN x IS NULL OR x > 1 THEN (x > 0 OR EXISTS (SELECT 1 FROM t WHERE t.x = v.x)) IS NULL END;
+}
+expect {
+    null
+}
+
+@setup schema
+test and-or-value-constant-first-operand {
+    SELECT x FROM t
+    WHERE CASE WHEN x IS NULL THEN 0
+          ELSE (SELECT 1) = 1 OR EXISTS (SELECT 1 FROM u WHERE u.y = t.x AND abs(u.big) > 0) END
+    ORDER BY x;
+}
+expect {
+    1
+    2
+}

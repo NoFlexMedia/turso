@@ -668,6 +668,30 @@ fn translate_binary_expr(
     } else {
         None
     };
+    if folded.is_none()
+        && matches!(op, ast::Operator::And | ast::Operator::Or)
+        && expr_vector_size(e1)? == 1
+        && expr_vector_size(e2)? == 1
+    {
+        // As in SQLite (exprCodeTargetAndOr), an operand that reads a subquery
+        // runs only when the other operand does not decide the result.
+        let (first, second) = match (reads_subquery(e1), reads_subquery(e2)) {
+            (_, true) => (Some(e1), e2),
+            (true, false) => (Some(e2), e1),
+            (false, false) => (None, e2),
+        };
+        if let Some(first) = first {
+            return translate_short_circuit_and_or(
+                program,
+                referenced_tables,
+                first,
+                second,
+                *op,
+                target_register,
+                resolver,
+            );
+        }
+    }
     let skip = folded.map(|value| {
         let done = program.allocate_label();
         // Keep the skipped code for prepare-time checks, including checks that
@@ -696,6 +720,75 @@ fn translate_binary_expr(
     }
     result?;
     Ok(target_register)
+}
+
+/// Emits `first AND second` or `first OR second` as a value. When `first`
+/// decides the result (false for AND, true for OR), `second` is not run. NULL
+/// decides neither operator, so a NULL `first` runs `second`.
+#[inline(never)]
+fn translate_short_circuit_and_or(
+    program: &mut ProgramBuilder,
+    referenced_tables: Option<&TableReferences>,
+    first: &ast::Expr,
+    second: &ast::Expr,
+    op: ast::Operator,
+    target_register: usize,
+    resolver: &Resolver,
+) -> Result<usize> {
+    let decided = program.allocate_label();
+    let done = program.allocate_label();
+    // `first` is in a register of its own: a constant there is loaded once
+    // before the loop, and the target register can change between rows.
+    let first_reg = resolve_expr(program, referenced_tables, first, resolver)?;
+    program.emit_insn(match op {
+        ast::Operator::Or => Insn::If {
+            reg: first_reg,
+            target_pc: decided,
+            jump_if_null: false,
+        },
+        _ => Insn::IfNot {
+            reg: first_reg,
+            target_pc: decided,
+            jump_if_null: false,
+        },
+    });
+    let second_reg = resolve_expr(program, referenced_tables, second, resolver)?;
+    program.emit_insn(match op {
+        ast::Operator::Or => Insn::Or {
+            lhs: first_reg,
+            rhs: second_reg,
+            dest: target_register,
+        },
+        _ => Insn::And {
+            lhs: first_reg,
+            rhs: second_reg,
+            dest: target_register,
+        },
+    });
+    program.emit_insn(Insn::Goto { target_pc: done });
+    program.preassign_label_to_next_insn(decided);
+    // `x OR x` is 1 for a true `x` and 0 for a false one, the value that
+    // decided the result.
+    program.emit_insn(Insn::Or {
+        lhs: first_reg,
+        rhs: first_reg,
+        dest: target_register,
+    });
+    program.preassign_label_to_next_insn(done);
+    Ok(target_register)
+}
+
+/// Whether `expr` reads the result of a planned subquery.
+fn reads_subquery(expr: &ast::Expr) -> bool {
+    let mut found = false;
+    let _ = walk_expr(expr, &mut |e| {
+        if matches!(e, ast::Expr::SubqueryResult { .. }) {
+            found = true;
+            return Ok(WalkControl::SkipChildren);
+        }
+        Ok(WalkControl::Continue)
+    });
+    found
 }
 
 #[inline(never)]
